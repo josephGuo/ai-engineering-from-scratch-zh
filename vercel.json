@@ -1,5 +1,5 @@
 {
-  "buildCommand": "node site/build.js",
+  "buildCommand": "node site/deepen-history.js && node site/build.js",
   "outputDirectory": "site",
   "framework": null,
   "installCommand": "npm ci --no-audit --no-fund",
@@ -11,6 +11,10 @@
     "api/v1/catalog.js": {
       "maxDuration": 10,
       "includeFiles": "generated/agent-content.json"
+    },
+    "api/v1/search.js": {
+      "maxDuration": 10,
+      "includeFiles": "generated/agent-search.json"
     },
     "api/v1/resource.js": {
       "maxDuration": 10,
@@ -493,6 +497,10 @@
       "destination": "/server.json"
     },
     {
+      "source": "/.well-known/search",
+      "destination": "/api/v1/search"
+    },
+    {
       "source": "/api/openapi.json",
       "destination": "/openapi.json"
     },
@@ -503,6 +511,10 @@
     {
       "source": "/highlights",
       "destination": "/highlights.html"
+    },
+    {
+      "source": "/playground",
+      "destination": "/playground.html"
     },
     {
       "source": "/landscape",
@@ -529,6 +541,24 @@
       ]
     },
     {
+      "source": "/playground",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex"
+        }
+      ]
+    },
+    {
+      "source": "/playground.html",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex"
+        }
+      ]
+    },
+    {
       "source": "/logos/landscape/(.*)\\.svg",
       "headers": [
         {
@@ -543,6 +573,28 @@
         {
           "key": "Cache-Control",
           "value": "public, max-age=86400, s-maxage=604800, stale-while-revalidate=2592000"
+        }
+      ]
+    },
+    {
+      "source": "/playground/dist/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/playground-(map\\.json|licenses\\.txt)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        },
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex"
         }
       ]
     },
@@ -622,6 +674,23 @@
     },
     {
       "source": "/llms.txt",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/markdown; charset=utf-8"
+        },
+        {
+          "key": "Vary",
+          "value": "Accept, Accept-Encoding"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=300, s-maxage=86400, stale-while-revalidate=604800"
+        }
+      ]
+    },
+    {
+      "source": "/llms-full.txt",
       "headers": [
         {
           "key": "Content-Type",
@@ -823,6 +892,11 @@
     {
       "source": "/highlights.html",
       "destination": "/highlights",
+      "permanent": true
+    },
+    {
+      "source": "/playground.html",
+      "destination": "/playground",
       "permanent": true
     },
     {

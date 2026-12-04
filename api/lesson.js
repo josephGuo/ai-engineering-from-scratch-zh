@@ -11,7 +11,7 @@ const FALLBACK_START = '<!-- AIFS:LESSON-FALLBACK:START -->';
 const FALLBACK_END = '<!-- AIFS:LESSON-FALLBACK:END -->';
 const HUBS_START = '<!-- AIFS:LESSON-HUBS:START -->';
 const HUBS_END = '<!-- AIFS:LESSON-HUBS:END -->';
-const LESSON_QUERY_NAMES = new Set(['path', 'track', 'fromTrack', 'learningPath', 'lang', 'ttsTest', 'legacy']);
+const LESSON_QUERY_NAMES = new Set(['path', 'track', 'fromTrack', 'learningPath', 'lang', 'playground', 'ttsTest', 'legacy']);
 const CLEAN_SEGMENT = /^[a-z0-9][a-z0-9-]*$/;
 const learnLessonIndexes = new WeakMap();
 const LEARNING_PATH_ALIASES = Object.freeze(Object.assign(Object.create(null), {
@@ -242,6 +242,17 @@ function lessonReference(ref) {
   };
 }
 
+// 课程 JSON-LD 的事实字段：来自课程文件（类型、时长、学习目标）和中文仓自己的 git 历史（修改日期）。
+// 预渲染页（site/build.js）与这里共用，缺失的字段整项省略，不写空值。
+function lessonResourceFacts(entry) {
+  const facts = {};
+  if (entry.learningResourceType) facts.learningResourceType = entry.learningResourceType;
+  if (entry.timeRequired) facts.timeRequired = entry.timeRequired;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(entry.dateModified || '')) facts.dateModified = entry.dateModified;
+  if (Array.isArray(entry.teaches) && entry.teaches.length) facts.teaches = entry.teaches;
+  return facts;
+}
+
 function lessonHead(entry, lessonPath, heading, assets) {
   const canonical = canonicalForLesson(lessonPath);
   const title = entry.seoTitle || `${entry.title} - AI Engineering from Scratch`;
@@ -263,6 +274,7 @@ function lessonHead(entry, lessonPath, heading, assets) {
         mainEntityOfPage: canonical,
         inLanguage: 'zh-CN',
         isAccessibleForFree: true,
+        ...lessonResourceFacts(entry),
         isPartOf: {
           '@type': 'Course',
           name: courseName,
@@ -467,6 +479,11 @@ function normalizedLessonLocation(req, lessonPath, entry, assets) {
     }
   }
 
+  if (hasQuery(req, 'playground')) {
+    if (queryValue(req, 'playground') === '1') params.set('playground', '1');
+    else needsRedirect = true;
+  }
+
   if (hasQuery(req, 'ttsTest')) {
     if (isLocalRequest(req) && queryValue(req, 'ttsTest') === 'silent') {
       params.set('ttsTest', 'silent');
@@ -511,6 +528,10 @@ function learnRedirectLocation(req, lessonPath, entry) {
     if (validTrackId(fromTrack) && listedValue(entry.fromTrackIds, fromTrack)) {
       params.set('fromTrack', fromTrack);
     }
+  }
+
+  if (hasQuery(req, 'playground') && queryValue(req, 'playground') === '1') {
+    params.set('playground', '1');
   }
 
   if (hasQuery(req, 'ttsTest') && isLocalRequest(req) && queryValue(req, 'ttsTest') === 'silent') {
@@ -608,3 +629,4 @@ module.exports.lessonHeading = lessonHeading;
 
 module.exports.loadProductionAssets = loadProductionAssets;
 module.exports.lessonHubLinks = lessonHubLinks;
+module.exports.lessonResourceFacts = lessonResourceFacts;

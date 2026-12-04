@@ -11,6 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { lessonDates } = require('./build-dates.js');
 const { normalizeHeaderNavigation, HEADER_ASSET_VERSION } = require('../lib/site-navigation');
 const { writeLandscape } = require('./build-landscape.js');
 
@@ -1132,8 +1133,16 @@ function replaceGeneratedDiscovery(filePath, startMarker, endMarker, content) {
   fs.writeFileSync(filePath, updated, 'utf8');
 }
 
+function annotateDates(lessonManifest, dates = lessonDates()) {
+  for (const entry of Object.values(lessonManifest.lessons)) {
+    if (dates.has(entry.path)) entry.dateModified = dates.get(entry.path);
+  }
+  return lessonManifest;
+}
+
 function writeSeoArtifacts(phases, certifications, learningPaths) {
   const manifests = buildSeoManifests(phases, certifications, learningPaths);
+  annotateDates(manifests.lessonManifest);
   const { phaseHubPath } = require('../lib/hub-routes');
   for (const entry of Object.values(manifests.lessonManifest.lessons)) {
     const hub = phaseHubPath(entry.path);
@@ -2104,11 +2113,14 @@ function sharedScriptVersion(name, siteDir = __dirname) {
 
 // src 允许等号两侧有空格，使 lesson.html 里按需加载的 `script.src = 'certification-data.js'` 与标签共用同一缓存键。
 function versionSharedAssets(html, siteDir = __dirname) {
-  return normalizeHeaderNavigation(html).replace(/(\bsrc\s*=\s*["']\/?((?:app|cmdpalette|certifications|projects|project-markdown|projects-data|data|certification-data|langs|md-render|skills-demo|progress|catalog|lesson-walkthrough|practice|practice-store|practice-worker|highlights|highlights-store|highlights-anchor|landscape-data|landscape-rules|landscape)\.js))(?:\?[^"']*)?(["'])/g,
+  return normalizeHeaderNavigation(html).replace(/(\bsrc\s*=\s*["']\/?((?:app|cmdpalette|certifications|projects|project-markdown|projects-data|data|certification-data|langs|md-render|skills-demo|progress|catalog|lesson-walkthrough|playground-loader|practice|practice-store|practice-worker|highlights|highlights-store|highlights-anchor|landscape-data|landscape-rules|landscape|start-guide|next-step|placement|learning-paths)\.js))(?:\?[^"']*)?(["'])/g,
     (_, prefix, name, quote) => `${prefix}?v=${sharedScriptVersion(name, siteDir)}${quote}`)
     .replace(/(\bsrc=["']\/?header\.js)(?:\?[^"']*)?(["'])/g, '$1?v=' + HEADER_ASSET_VERSION + '$2')
     .replace(/((?<![\w-])href=["']\/?style\.css)(?:\?[^"']*)?(["'])/g, '$1?v=' + HEADER_ASSET_VERSION + '$2')
-    .replace(/((?<![\w-])href=["']\/?(?:learning-paths|roadmap|intelligence-check|certifications|projects|hubs|skills|landscape)\.css)(?:\?[^"']*)?(["'])/g, '$1?v=' + SHARED_STYLE_VERSION + '$2')
+    // 起步路径的三张样式表按内容取缓存键，改动后无需手工升级 SHARED_STYLE_VERSION。
+    .replace(/((?<![\w-])href=["']\/?((?:learning-paths|next-step|placement)\.css))(?:\?[^"']*)?(["'])/g,
+      (_, prefix, name, quote) => `${prefix}?v=${sharedScriptVersion(name, siteDir)}${quote}`)
+    .replace(/((?<![\w-])href=["']\/?(?:roadmap|intelligence-check|certifications|projects|hubs|skills|landscape)\.css)(?:\?[^"']*)?(["'])/g, '$1?v=' + SHARED_STYLE_VERSION + '$2')
     .replace(/(\bsrc=["']\/?roadmap\.js)(?:\?[^"']*)?(["'])/g, '$1?v=20261026a$2');
 }
 
@@ -2219,6 +2231,8 @@ function build() {
   hubs.practicePages = practice.pages;
   hubs.practice = practice;
   console.log(`   wrote ${practice.problems.length} practice problems in ${practice.tracks.length} tracks`);
+  console.log('Writing the playground map and bundle...');
+  hubs.playground = require('./build-playground').writePlayground({ siteDir: __dirname, practice: practice.map.lessons, optional: true, log: line => console.log(`   ${line}`) });
   console.log('Writing pre-rendered lesson code...');
   const lessonCode = require('./build-lessons').writeLessonCode({ siteDir: __dirname });
   console.log(lessonCode.skipped ? '   skipped: Shiki is not installed' : `   wrote ${lessonCode.blocks} code blocks for ${lessonCode.files.size} lessons`);
@@ -2309,7 +2323,7 @@ const ARTIFACTS = ${JSON.stringify(artifacts, null, 2)};
   versionBuiltPages();
   syncCounts(totalLessons, artifacts.length);
   writeHubSitemaps(hubs);
-  writeSitemap(phases, glossaryTerms.length, certifications, learningPaths, { projects, manuals, hubs });
+  writeSitemap(phases, glossaryTerms.length, certifications, learningPaths, { projects, manuals, hubs }, seoManifests.lessonManifest);
   writeLlms(phases, glossaryTerms.length, artifacts.length, certifications, learningPaths, { projects, manuals, hubs });
   writeLessonPages(phases, seoManifests.lessonManifest);
   writeProjectPages(projects, ogCards.cards);
@@ -2317,9 +2331,8 @@ const ARTIFACTS = ${JSON.stringify(artifacts, null, 2)};
 }
 
 function urlsetXml(urls) {
-  const today = new Date().toISOString().slice(0, 10);
   return '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
-    urls.map(url => `  <url>\n    <loc>${SITE_ORIGIN}${url.loc.replace(/&/g, '&amp;')}</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>${url.freq}</changefreq>\n    <priority>${url.priority}</priority>\n  </url>`).join('\n') +
+    urls.map(url => `  <url>\n    <loc>${SITE_ORIGIN}${url.loc.replace(/&/g, '&amp;')}</loc>\n${url.lastmod ? `    <lastmod>${url.lastmod}</lastmod>\n` : ''}    <changefreq>${url.freq}</changefreq>\n    <priority>${url.priority}</priority>\n  </url>`).join('\n') +
     '\n</urlset>\n';
 }
 
@@ -2350,7 +2363,7 @@ function hubLlms(hubs) {
       const list = hubs.practice.problems.filter(problem => problem.meta.kind === kind);
       if (!list.length) continue;
       out += `### ${labels[kind]}\n\n`;
-      for (const problem of list) out += `- [${problem.meta.title}](${SITE_ORIGIN}${problem.href}) (${problem.meta.difficulty}): ${problem.meta.summary} From [${problem.lessonTitle}](${SITE_ORIGIN}/lesson?path=${encodeURIComponent(problem.meta.lesson)})\n`;
+      for (const problem of list) out += `- [${problem.meta.title}](${SITE_ORIGIN}${problem.href}) (${problem.meta.difficulty}): ${problem.meta.summary} From [${problem.lessonTitle}](${canonicalLessonUrl(problem.meta.lesson)})\n`;
       out += `\n`;
     }
   }
@@ -2370,8 +2383,10 @@ function hubLlms(hubs) {
 }
 
 // ─── sitemap.xml from the same PHASES the site renders ───────────────────
-function writeSitemap(phases, glossaryCount, certifications, learningPaths, additions) {
-  const today = new Date().toISOString().slice(0, 10);
+// lastmod 只写有真实来源的日期：课程取自 git 历史，手册章节取自各自的提交；
+// 其余页面没有可靠的修改时间，不写（写构建日只会让搜索引擎学会忽略这个字段）。
+function writeSitemap(phases, glossaryCount, certifications, learningPaths, additions, lessonManifest) {
+  const dateOf = lessonPath => ((lessonManifest && lessonManifest.lessons[lessonPath]) || {}).dateModified;
   const urls = [
     { loc: '/', priority: '1.0', freq: 'weekly' },
     { loc: '/catalog.html', priority: '0.8', freq: 'weekly' },
@@ -2399,13 +2414,13 @@ function writeSitemap(phases, glossaryCount, certifications, learningPaths, addi
       const track = lesson.trackIds && lesson.trackIds[0];
       let loc = '/lesson?path=' + encodeURIComponent(lesson.path);
       if (track) loc += '&track=' + encodeURIComponent(track);
-      urls.push({ loc, priority: '0.7', freq: 'monthly' });
+      urls.push({ loc, priority: '0.7', freq: 'monthly', lastmod: dateOf(lesson.path) });
     }
   }
   for (const phase of phases) {
     for (const l of phase.lessons) {
       const p = lessonPath(l.url);
-      if (p) urls.push({ loc: lessonStaticHref(p), priority: '0.6', freq: 'monthly' });
+      if (p) urls.push({ loc: lessonStaticHref(p), priority: '0.6', freq: 'monthly', lastmod: dateOf(p) });
     }
   }
   if (additions) {
@@ -2422,7 +2437,7 @@ function writeSitemap(phases, glossaryCount, certifications, learningPaths, addi
   }
   const body = urls.map(u =>
     `  <url>\n    <loc>${SITE_ORIGIN}${u.loc.replace(/&/g, '&amp;')}</loc>\n` +
-    `    <lastmod>${u.lastmod || today}</lastmod>\n    <changefreq>${u.freq}</changefreq>\n` +
+    (u.lastmod ? `    <lastmod>${u.lastmod}</lastmod>\n` : '') + `    <changefreq>${u.freq}</changefreq>\n` +
     `    <priority>${u.priority}</priority>\n  </url>`).join('\n');
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n` +
     `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>\n`;
@@ -2495,6 +2510,10 @@ function writeLlms(phases, glossaryCount, artifactCount, certifications, learnin
       out += `- [编程练习](${SITE_ORIGIN}/practice) — ${additions.hubs.practice.problems.length} 道题，在浏览器中实现算法、复现论文方法、训练小模型或运行实验。Python 与 NumPy 在 Web Worker 中运行；也可用 \`python3 scripts/practice/run.py <id> <file>\` 在本机检查。\n`;
       for (const problem of additions.hubs.practice.problems) out += `- [${problem.meta.title}](${SITE_ORIGIN}${problem.href}) — ${problem.meta.summary}\n`;
     }
+    if (additions.hubs.playground && !additions.hubs.playground.skipped) {
+      out += '\n## 浏览器内运行课程代码\n';
+      out += `- 在 ${additions.hubs.playground.lessons} 节带代码的课程中，有 ${additions.hubs.playground.browser} 节可以用 Pyodide 直接在浏览器里运行 Python：课程页的「在浏览器中运行」按钮会打开编辑器并运行课程代码。[可运行课程清单](${SITE_ORIGIN}/playground-map.json) 列出每节课的代码文件，以及它能否在浏览器中运行。\n`;
+    }
     out += `- [反编译器内部机制](${SITE_ORIGIN}/inside-a-decompiler.html)\n- [LLM 推理 GPU 内部机制](${SITE_ORIGIN}/inside-an-llm-serving-gpu.html)\n`;
     out += '\n## 阶段与术语发现\n';
     for (const page of [...additions.hubs.phasePages, ...additions.hubs.termPages]) out += `- [${page.href.startsWith('/phase/') ? additions.hubs.phaseModels.find(model => model.href === page.href).name : additions.hubs.termModels.find(model => model.href === page.href).term.term}](${SITE_ORIGIN}${page.href})\n`;
@@ -2538,13 +2557,14 @@ function bottomNavHtml(flat, idx) {
   return nav;
 }
 
-function lessonJsonLd(title, desc, url) {
+function lessonJsonLd(title, desc, url, entry) {
   // 与 lesson.html 客户端 updateLessonSeo 的 JSON-LD 同构
   const ld = {
     '@context': 'https://schema.org',
     '@graph': [
       { '@type': 'LearningResource', name: title, description: desc, url: url,
         inLanguage: 'zh-CN', isAccessibleForFree: true,
+        ...(entry ? require('../api/lesson').lessonResourceFacts(entry) : {}),
         isPartOf: { '@type': 'Course', name: 'AI Engineering from Scratch 简体中文版', url: SITE_ORIGIN } },
       { '@type': 'BreadcrumbList', itemListElement: [
         { '@type': 'ListItem', position: 1, name: '首页', item: SITE_ORIGIN },
@@ -2663,7 +2683,7 @@ function writeLessonPages(phases, lessonManifest) {
       () => '<link rel="canonical" href="' + url + '">\n  <meta property="og:url" content="' + url + '">'
     );
     page = page.replace('</head>', () =>
-      '  <script type="application/ld+json" id="lessonJsonLd">' + lessonJsonLd(title, desc, url) + '</script>\n</head>');
+      '  <script type="application/ld+json" id="lessonJsonLd">' + lessonJsonLd(title, desc, url, lessonManifest && lessonManifest.lessons[f.rel]) + '</script>\n</head>');
     page = page.replace(LOADING_BLOCK, () => article);
     if (lessonManifest) {
       const entry = lessonManifest.lessons[f.rel];
@@ -3090,6 +3110,8 @@ module.exports = {
   discoverArtifacts,
   discoverUsedFigureIds,
   buildSeoManifests,
+  annotateDates,
+  urlsetXml,
   canonicalCertificationUrl,
   canonicalLessonUrl,
   githubSourceUrl,
