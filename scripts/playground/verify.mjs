@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { createNodeRuntime, PYODIDE_VERSION, REPO_ROOT } from './node-runtime.mjs';
 
 const require = createRequire(import.meta.url);
-const { lessonDirs, runFiles, supportHash, entryOf } = require('../../site/build-playground.js');
+const { codeFiles, lessonDirs, runFiles, supportHash, entryOf } = require('../../site/build-playground.js');
 const { fileContent } = require('../../site/playground-loader.js');
 const { PYODIDE_VERSION: SITE_PYODIDE_VERSION } = require('../../site/build-practice.js');
 
@@ -33,20 +33,75 @@ def scan(sources):
 print(json.dumps({"stdlib": sorted(sys.stdlib_module_names), "imports": scan(json.loads(SOURCES))}))
 `;
 
-function parseArgs(argv) {
-  const options = { write: false, check: false, only: null, pool: Math.min(8, os.availableParallelism()), limitMs: 0, root: REPO_ROOT, out: COMPAT };
+export function parseShard(value) {
+  if (typeof value !== 'string') throw new Error('Invalid --shard ' + value + '. Expected <index>/<total> with 1 <= index <= total.');
+  const match = /^(\d+)\/(\d+)$/.exec(value);
+  if (!match) throw new Error('Invalid --shard ' + value + '. Expected <index>/<total> with 1 <= index <= total.');
+  const index = Number(match[1]);
+  const total = Number(match[2]);
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(total) || total < 1 || index < 1 || index > total) {
+    throw new Error('Invalid --shard ' + value + '. Expected <index>/<total> with 1 <= index <= total.');
+  }
+  return { index, total };
+}
+
+export function parseArgs(argv) {
+  const options = { write: false, check: false, only: null, shard: null, pool: Math.min(8, os.availableParallelism()), limitMs: 0, root: REPO_ROOT, out: COMPAT };
   for (let index = 0; index < argv.length; index++) {
     const flag = argv[index];
     if (flag === '--write') options.write = true;
     else if (flag === '--check') options.check = true;
     else if (flag === '--only') options.only = new RegExp(argv[++index]);
+    else if (flag === '--shard') options.shard = parseShard(argv[++index]);
     else if (flag === '--pool') options.pool = Math.max(1, Number(argv[++index]));
     else if (flag === '--limit') options.limitMs = Number(argv[++index]) * 1000;
     else if (flag === '--root') options.root = path.resolve(argv[++index]);
     else if (flag === '--out') options.out = path.resolve(argv[++index]);
-    else throw new Error('Unknown flag ' + flag + '. Use --write, --check, --only <regex>, --pool <n>, --limit <seconds>, --root <dir> or --out <file>.');
+    else throw new Error('Unknown flag ' + flag + '. Use --write, --check, --only <regex>, --shard <index>/<total>, --pool <n>, --limit <seconds>, --root <dir> or --out <file>.');
+  }
+  if (options.shard && options.write) {
+    throw new Error('--shard cannot be combined with --write because a partial shard would overwrite compat.json.');
   }
   return options;
+}
+
+export function lessonWeight(lesson, previous = null) {
+  const entry = previous && previous.lessons ? previous.lessons[lesson] : null;
+  if (!entry) return 1;
+  if (typeof entry.seconds === 'number' && entry.seconds > 0) return entry.seconds;
+  if (entry.reason === 'timeout') return 120;
+  if (entry.status === 'skip' && (entry.reason === 'no-python' || entry.reason === 'no-entry' || entry.reason === 'large')) return 0.1;
+  if (entry.status === 'skip' && entry.reason === 'packages') return 2;
+  return 1;
+}
+
+export function orderByWeight(items, previous = null) {
+  return [...items].sort((a, b) => {
+    const diff = lessonWeight(b.lesson, previous) - lessonWeight(a.lesson, previous);
+    if (diff !== 0) return diff;
+    return a.lesson < b.lesson ? -1 : a.lesson > b.lesson ? 1 : 0;
+  });
+}
+
+export function assignShards(items, total, previous = null) {
+  if (!Number.isSafeInteger(total) || total < 1) throw new Error('Invalid shard total: ' + total);
+  const ordered = orderByWeight(items, previous);
+  const buckets = Array.from({ length: total }, () => ({ load: 0, items: [] }));
+  for (const item of ordered) {
+    let best = buckets[0];
+    for (let i = 1; i < buckets.length; i++) {
+      if (buckets[i].load < best.load) best = buckets[i];
+    }
+    best.items.push(item);
+    best.load += lessonWeight(item.lesson, previous);
+  }
+  return buckets.map(bucket => bucket.items);
+}
+
+export function staleLessons(root, previous) {
+  if (!previous || !previous.lessons) return [];
+  const active = new Set(lessonDirs(root).filter(lesson => codeFiles(root, lesson).length > 0));
+  return Object.keys(previous.lessons).filter(lesson => !active.has(lesson)).sort();
 }
 
 function sortKeys(value) {
@@ -88,9 +143,17 @@ function inventory(root, only = null) {
 }
 
 const SLOW_MS = 60_000;
-const RUN_LIMIT_MS = 120_000;
-const CHECK_LIMIT_MS = 600_000;
+export const RUN_LIMIT_MS = 120_000;
+export const CHECK_LIMIT_MS = 600_000;
 const LOAD_FAILED = 'Python packages did not load, so the results are not valid.';
+
+export function limitForLesson(lesson, { previous = null, checkOnly = false, limitMs = 0 } = {}) {
+  if (limitMs > 0) return limitMs;
+  if (!checkOnly) return RUN_LIMIT_MS;
+  const entry = previous && previous.lessons ? previous.lessons[lesson] : null;
+  if (entry && entry.status !== 'ok') return RUN_LIMIT_MS;
+  return CHECK_LIMIT_MS;
+}
 
 function lockImports() {
   const lock = require('pyodide/pyodide-lock.json');
@@ -167,8 +230,25 @@ export function classify(item, result = null, stderr = '', slowMs = SLOW_MS) {
   return { entry: { ...base, status: 'error', reason: 'error' }, detail };
 }
 
-export async function verify({ root = REPO_ROOT, only = null, pool = 4, limitMs = RUN_LIMIT_MS, slowMs = SLOW_MS, onProgress = () => {} } = {}) {
-  const items = inventory(root, only);
+export async function retryTimeouts(runnable, outcomes, recordedOk, runAlone) {
+  if (!recordedOk) return;
+  for (const item of runnable) {
+    const first = outcomes.get(item.lesson);
+    if (!first || first.entry.reason !== 'timeout' || !recordedOk(item.lesson)) continue;
+    outcomes.set(item.lesson, { ...(await runAlone(item)), retried: first.detail || 'timeout' });
+  }
+}
+
+export async function verify({ root = REPO_ROOT, only = null, shard = null, previous = null, pool = 4, limitMs = RUN_LIMIT_MS, limitFor = null, slowMs = SLOW_MS, retry = null, onProgress = () => {} } = {}) {
+  const discovered = inventory(root, only);
+  let items;
+  if (shard) {
+    const parsed = typeof shard === 'string' ? parseShard(shard) : parseShard(shard.index + '/' + shard.total);
+    items = assignShards(discovered, parsed.total, previous)[parsed.index - 1];
+  } else {
+    items = orderByWeight(discovered, previous);
+  }
+  if (!items.length) return { compat: { pyodide: PYODIDE_VERSION, lessons: {} }, report: [] };
   const runnable = items.filter(item => item.entry && !item.over);
   const scanner = createNodeRuntime();
   const modules = await scanImports(scanner, items);
@@ -178,22 +258,34 @@ export async function verify({ root = REPO_ROOT, only = null, pool = 4, limitMs 
   }
   scanner.dispose();
   const outcomes = new Map();
+  const itemLimit = item => (limitFor ? limitFor(item.lesson) : limitMs);
+  const runItem = async (runtime, item, limit = itemLimit(item)) => {
+    let stderr = '';
+    const result = await runtime.run(
+      { lessonPath: item.lesson, files: item.payload, entry: item.entry },
+      { limitMs: limit, outputLimit: 200_000, onOutput: (stream, text) => { if (stream === 'stderr') stderr = (stderr + text).slice(-4000); } },
+    );
+    return classify(item, result, stderr, slowMs);
+  };
   let next = 0;
   const workers = Array.from({ length: Math.min(pool, runnable.length) }, async () => {
     const runtime = createNodeRuntime();
     while (next < runnable.length) {
       const item = runnable[next++];
-      let stderr = '';
-      const result = await runtime.run(
-        { lessonPath: item.lesson, files: item.payload, entry: item.entry },
-        { limitMs, outputLimit: 200_000, onOutput: (stream, text) => { if (stream === 'stderr') stderr = (stderr + text).slice(-4000); } },
-      );
-      outcomes.set(item.lesson, classify(item, result, stderr, slowMs));
+      outcomes.set(item.lesson, await runItem(runtime, item));
       onProgress(outcomes.size, runnable.length, item.lesson);
     }
     runtime.dispose();
   });
   await Promise.all(workers);
+  await retryTimeouts(runnable, outcomes, retry, async item => {
+    const runtime = createNodeRuntime();
+    try {
+      return await runItem(runtime, item, Math.min(itemLimit(item), slowMs));
+    } finally {
+      runtime.dispose();
+    }
+  });
   const lessons = {};
   const report = [];
   for (const item of items) {
@@ -222,7 +314,8 @@ function merge(previous, next, only) {
 export function differences(previous, next, only = null) {
   const before = withoutSeconds(previous).lessons;
   const after = withoutSeconds(next).lessons;
-  const names = new Set([...Object.keys(before), ...Object.keys(after)].filter(lesson => !only || only.test(lesson)));
+  const match = typeof only === 'function' ? only : (only ? lesson => only.test(lesson) : () => true);
+  const names = new Set([...Object.keys(before), ...Object.keys(after)].filter(match));
   const tooSlow = entry => !!entry && entry.reason === 'timeout';
   const same = (was, now) => format(was || null) === format(now || null) || (tooSlow(was) && !!now && (now.status === 'ok' || tooSlow(now)));
   const changed = [...names].filter(lesson => !same(before[lesson], after[lesson])).sort();
@@ -230,7 +323,7 @@ export function differences(previous, next, only = null) {
   return changed;
 }
 
-function summary(report) {
+export function summary(report) {
   const counts = {};
   for (const row of report) {
     const key = row.entry.reason || row.entry.status;
@@ -242,6 +335,11 @@ function summary(report) {
     if (row.entry.status === 'ok' || row.entry.reason === 'packages' || !row.entry.entry) continue;
     lines.push('  ' + row.entry.reason.padEnd(9) + row.lesson + '  ' + (row.detail || ''));
   }
+  const retried = report.filter(row => row.retried);
+  if (retried.length) lines.push('rerun alone after a timeout in the pool: ' + retried.length);
+  for (const row of retried) {
+    lines.push('  ' + (row.entry.reason || row.entry.status).padEnd(9) + row.lesson + '  first run: ' + row.retried + (row.entry.status === 'ok' ? '' : '; alone: ' + (row.detail || row.entry.reason)));
+  }
   return lines.join('\n');
 }
 
@@ -251,9 +349,13 @@ async function main() {
   if (!(typeof WebAssembly === 'object' && 'Suspending' in WebAssembly)) throw new Error('This Node.js cannot switch WebAssembly stacks, so asyncio lessons would fail here and pass in Chrome. Use Node.js 24 or later.');
   const started = Date.now();
   const checkOnly = options.check && !options.write;
+  const previous = fs.existsSync(options.out) ? JSON.parse(fs.readFileSync(options.out, 'utf8')) : null;
   const { compat, report } = await verify({
     ...options,
+    previous,
+    retry: checkOnly && previous ? lesson => (previous.lessons[lesson] || {}).status === 'ok' : null,
     limitMs: options.limitMs || (checkOnly ? CHECK_LIMIT_MS : RUN_LIMIT_MS),
+    limitFor: lesson => limitForLesson(lesson, { previous, checkOnly, limitMs: options.limitMs }),
     slowMs: checkOnly ? RUN_LIMIT_MS : SLOW_MS,
     onProgress: (done, total) => {
       if (process.stderr.isTTY || done % 50 === 0 || done === total) process.stderr.write('\r' + done + '/' + total);
@@ -261,20 +363,34 @@ async function main() {
   });
   process.stderr.write('\n');
   console.log(summary(report));
-  console.log('verified ' + report.length + ' lessons in ' + Math.round((Date.now() - started) / 1000) + ' s with pyodide ' + PYODIDE_VERSION);
+  const shardLabel = options.shard ? ` (shard ${options.shard.index}/${options.shard.total})` : '';
+  console.log('verified ' + report.length + ' lessons' + shardLabel + ' in ' + Math.round((Date.now() - started) / 1000) + ' s with pyodide ' + PYODIDE_VERSION);
   if (report.some(row => row.load)) throw new Error(LOAD_FAILED);
-  const previous = fs.existsSync(options.out) ? JSON.parse(fs.readFileSync(options.out, 'utf8')) : null;
   const next = merge(previous, compat, options.only);
   if (options.write) {
     fs.writeFileSync(options.out, format(next));
     console.log('wrote ' + path.relative(process.cwd(), options.out));
   }
   if (options.check) {
-    const changed = previous ? differences(previous, next, options.only) : ['the file is missing'];
+    let changed;
+    if (!previous) {
+      changed = ['the file is missing'];
+    } else if (options.shard) {
+      const checked = new Set(Object.keys(compat.lessons));
+      changed = differences(previous, compat, lesson => checked.has(lesson));
+      if (options.shard.index === 1) {
+        const stale = staleLessons(options.root, previous);
+        if (stale.length) changed = [...new Set([...changed, ...stale])];
+      }
+    } else {
+      changed = differences(previous, next, options.only);
+      const stale = staleLessons(options.root, previous);
+      if (stale.length) changed = [...new Set([...changed, ...stale])];
+    }
     if (changed.length) {
       console.log(path.relative(process.cwd(), options.out) + ' is stale. Run node scripts/playground/verify.mjs --write. Changed:\n  ' + changed.join('\n  '));
       process.exitCode = 1;
-    } else if (format(previous) !== format(next)) console.log('Only run times changed. The file is current.');
+    } else if (!options.shard && format(previous) !== format(next)) console.log('Only run times changed. The file is current.');
   }
 }
 

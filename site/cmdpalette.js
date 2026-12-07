@@ -208,7 +208,7 @@
           keywords: [track.shortName, track.examCode, track.level, track.audience, domainNames].filter(Boolean).join(' '),
           examCode: track.examCode || '',
           level:    track.level || '',
-          url:      'certification?id=' + encodeURIComponent(trackId),
+          url:      '/certification?id=' + encodeURIComponent(trackId),
         });
       }
 
@@ -582,7 +582,7 @@
 
       if (r.kind === 'page') {
         dest = r.url;
-        chip = ({Interview:'面试题库',Lesson:'课程',Practice:'编程练习','Cheat sheet':'速查表',Phase:'阶段',Glossary:'术语',Manual:'技术手册',Page:'页面'})[r.pageType] || r.pageType || '页面';
+        chip = ({Interview:'面试题库',Lesson:'课程',Practice:'编程练习','Cheat sheet':'速查表',Phase:'阶段',Glossary:'术语',Comparison:'对比','How-to guide':'实操指南',Manual:'技术手册',Page:'页面'})[r.pageType] || r.pageType || '页面';
         chipClass += ' cp-item-chip--alt';
       } else if (r.kind === 'learning-path') {
         dest = r.url;
@@ -595,7 +595,8 @@
           : r.url;
         chip = lessonChip(r);
       } else if (r.kind === 'certification-lesson') {
-        dest = 'lesson.html?path=' + encodeURIComponent(r.lessonPath);
+        // 用根路径：命令面板也挂在 /lessons/<phase>/<lesson>/ 等子目录页上，相对地址会解析成 404。
+        dest = '/lesson?path=' + encodeURIComponent(r.lessonPath);
         chip = '认证课程';
         chipClass += ' cp-item-chip--alt';
       } else if (r.kind === 'certification-track') {
@@ -613,8 +614,8 @@
       } else {
         // 优先使用术语的规范锚点；旧数据回退到精确名称查询。
         dest      = r.slug
-          ? 'glossary.html#' + encodeURIComponent(r.slug)
-          : 'glossary.html?q=' + encodeURIComponent(r.name);
+          ? '/glossary.html#' + encodeURIComponent(r.slug)
+          : '/glossary.html?q=' + encodeURIComponent(r.name);
         chip      = '术语表';
         chipClass += ' cp-item-chip--alt';
       }
