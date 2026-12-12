@@ -318,6 +318,17 @@
       "destination": "/practice/:page.html"
     },
     {
+      "source": "/free-credits",
+      "has": [
+        {
+          "type": "header",
+          "key": "accept",
+          "value": "(?i)(^|.*,)\\s*text/markdown\\s*(;\\s*([^q;,\\s][^;,]*|q\\s*=\\s*(1(\\.0*)?|0?\\.\\d*[1-9]\\d*)\\s*))*(,.*)?$"
+        }
+      ],
+      "destination": "/agent-pages/free-credits/index.md"
+    },
+    {
       "source": "/compare",
       "has": [
         {
@@ -360,6 +371,10 @@
         }
       ],
       "destination": "/agent-pages/how-to/:page.md"
+    },
+    {
+      "source": "/free-credits",
+      "destination": "/hubs/index/free-credits.html"
     },
     {
       "source": "/compare",
@@ -740,6 +755,10 @@
       "destination": "/server.json"
     },
     {
+      "source": "/.well-known/ard.json",
+      "destination": "/ard.json"
+    },
+    {
       "source": "/.well-known/search",
       "destination": "/api/v1/search"
     },
@@ -780,7 +799,7 @@
       "destination": "/api/lesson?format=md"
     },
     {
-      "source": "/:index(practice|interviews|compare|how-to).md",
+      "source": "/:index(practice|interviews|compare|how-to|free-credits).md",
       "destination": "/agent-pages/:index/index.md"
     },
     {
@@ -1260,7 +1279,7 @@
       ]
     },
     {
-      "source": "/(compare|how-to)",
+      "source": "/(compare|how-to|free-credits)",
       "headers": [
         {
           "key": "Cache-Control",
@@ -1286,7 +1305,7 @@
       ]
     },
     {
-      "source": "/agent-pages/(compare|how-to)/:path*",
+      "source": "/agent-pages/(compare|how-to|free-credits)/:path*",
       "headers": [
         {
           "key": "Content-Type",
@@ -1424,6 +1443,23 @@
       ]
     },
     {
+      "source": "/(ard\\.json|\\.well-known/ard\\.json)",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/json; charset=utf-8"
+        },
+        {
+          "key": "Access-Control-Allow-Origin",
+          "value": "*"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
       "source": "/.well-known/(agent-skills|skills)/(.*)",
       "headers": [
         {
@@ -1504,7 +1540,7 @@
       "permanent": true
     },
     {
-      "source": "/hubs/index/:page(compare|how-to).html",
+      "source": "/hubs/index/:page(compare|how-to|free-credits).html",
       "destination": "/:page",
       "permanent": true
     }
