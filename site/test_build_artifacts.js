@@ -205,6 +205,16 @@ function createMcpTestDom() {
   return { document, el, findAll };
 }
 
+test('课程元数据只在引言中生效，兼容中英文标点且不吞掉正文首段', () => {
+  const { parseMd } = require('./md-render');
+  const html = parseMd('# 标题\n\n> 题记\n\n**类型：** Learn\n**语言**: Python\n\n## 实验\n**警告：** 不要跳过验证');
+  assert.doesNotMatch(parseMd('### 步骤\n**指标**：内容'), /lesson-meta-tag/);
+  assert.doesNotMatch(parseMd('**配置基准**：仅正文', { lessonIntro: false }), /lesson-meta-tag/);
+  assert.equal((html.match(/lesson-meta-tag/g) || []).length, 2);
+  assert.match(html, /<strong>类型：<\/strong> Learn/);
+  assert.match(html, /<p class="drop-cap"><strong>警告：<\/strong> 不要跳过验证<\/p>/);
+});
+
 function loadMcpLabLogic() {
   const file = path.join(__dirname, 'figures-mcp.js');
   const source = fs.readFileSync(file, 'utf8');
@@ -504,31 +514,60 @@ test('built pages, nested manual sections and the lesson loader carry content ca
   const lesson = path.join(dir, 'lesson.html');
   const section = path.join(dir, 'manual', 'manual-demo', 'intro.html');
   fs.writeFileSync(path.join(dir, 'data.js'), '// Last built: 2026-01-01T00:00:00.000Z\nconst PHASES = [];\n');
-  fs.writeFileSync(path.join(dir, 'certification-data.js'), 'window.CERTS = [];\n');
-  fs.writeFileSync(lesson, "<script>script.src = 'certification-data.js?v=20260831a';</script>\n<script src=\"data.js\"></script>\n");
+  fs.writeFileSync(path.join(dir, 'certification-catalog.js'), 'window.CERTS = [];\n');
+  fs.writeFileSync(lesson, "<script>script.src = 'certification-catalog.js?v=20260831a';</script>\n<script src=\"data.js\"></script>\n");
   fs.mkdirSync(path.dirname(section), { recursive: true });
   fs.writeFileSync(section, '<script src="/data.js"></script>\n');
 
   versionBuiltPages(dir);
-  const certKey = sharedScriptVersion('certification-data.js', dir);
+  const certKey = sharedScriptVersion('certification-catalog.js', dir);
   const dataKey = sharedScriptVersion('data.js', dir);
-  assert.ok(fs.readFileSync(lesson, 'utf8').includes(`script.src = 'certification-data.js?v=${certKey}'`), 'the on-demand loader must use the content key');
+  assert.ok(fs.readFileSync(lesson, 'utf8').includes(`script.src = 'certification-catalog.js?v=${certKey}'`), 'the on-demand loader must use the content key');
   assert.ok(fs.readFileSync(section, 'utf8').includes(`<script src="/data.js?v=${dataKey}">`), 'nested manual sections must use the content key');
 
   const snapshot = [lesson, section].map(file => fs.readFileSync(file, 'utf8'));
   versionBuiltPages(dir);
   assert.deepEqual([lesson, section].map(file => fs.readFileSync(file, 'utf8')), snapshot, 'a second pass must not change the pages');
 
-  fs.writeFileSync(path.join(dir, 'certification-data.js'), 'window.CERTS = [1];\n');
-  fs.utimesSync(path.join(dir, 'certification-data.js'), new Date(), new Date(Date.now() + 5000));
+  fs.writeFileSync(path.join(dir, 'certification-catalog.js'), 'window.CERTS = [1];\n');
+  fs.utimesSync(path.join(dir, 'certification-catalog.js'), new Date(), new Date(Date.now() + 5000));
   versionBuiltPages(dir);
-  assert.notEqual(sharedScriptVersion('certification-data.js', dir), certKey);
-  assert.ok(fs.readFileSync(lesson, 'utf8').includes(`certification-data.js?v=${sharedScriptVersion('certification-data.js', dir)}'`), 'changed content must change the loader key');
+  assert.notEqual(sharedScriptVersion('certification-catalog.js', dir), certKey);
+  assert.ok(fs.readFileSync(lesson, 'utf8').includes(`certification-catalog.js?v=${sharedScriptVersion('certification-catalog.js', dir)}'`), 'changed content must change the loader key');
+});
+
+test('prerendered supplemental lessons request an existing site-root bundle only in track context', async () => {
+  const route = '/lessons/11-llm-engineering/14-model-context-protocol/';
+  const html = fs.readFileSync(path.join(__dirname, route, 'index.html'), 'utf8');
+  const loader = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g), match => match[1])
+    .find(source => source.includes('window.__AIFS_CERTIFICATION_DATA_READY ='));
+  assert.ok(loader, 'built lesson must contain the conditional loader');
+  for (const [entry, search, prefix] of [
+    [route, '', ''], [route, '?fromTrack=google-paa', ''], [route, '?track=google-paa', ''],
+    ['/site/lesson.html', '?path=certifications/google/lessons/31-cloud-run-deployment', '/site'],
+  ]) {
+    const requests = [];
+    const location = new URL(entry + search, 'https://aieng-zh.cn');
+    const document = {
+      createElement: tag => { assert.equal(tag, 'script'); return {}; },
+      head: { appendChild: script => { requests.push(new URL(script.src, location).pathname); script.onload(); } },
+    };
+    const window = { location };
+    const loads = [];
+    vm.runInNewContext(loader, { window, document, URLSearchParams, CERTIFICATIONS: { loadLesson: path => loads.push(path) } });
+    await window.__AIFS_CERTIFICATION_DATA_READY;
+    assert.deepEqual(loads, entry === route ? [] : [location.searchParams.get('path')]);
+    assert.equal(requests.length, search ? 1 : 0);
+    for (const request of requests) {
+      assert.equal(request, prefix + '/certification-catalog.js');
+      assert.ok(fs.existsSync(path.join(__dirname, request.slice(prefix.length))), request);
+    }
+  }
 });
 
 test('generated manual sections and the lesson reader load the current data bundles', () => {
   const lessonHtml = fs.readFileSync(path.join(__dirname, 'lesson.html'), 'utf8');
-  assert.ok(lessonHtml.includes(`script.src = 'certification-data.js?v=${sharedScriptVersion('certification-data.js')}'`));
+  assert.ok(lessonHtml.includes(`var src = '/certification-catalog.js?v=${sharedScriptVersion('certification-catalog.js')}'`));
   const sectionRoot = path.join(__dirname, 'manual');
   if (!fs.existsSync(sectionRoot)) return;
   const pages = fs.readdirSync(sectionRoot, { recursive: true }).filter(name => name.endsWith('.html'));
@@ -538,12 +577,12 @@ test('generated manual sections and the lesson reader load the current data bund
 });
 
 test('shared site asset families use the expected cache keys on every page', () => {
-  const release = '20261106a';
+  const release = '20261215a';
   const styleRelease = HEADER_ASSET_VERSION;
   const navigationRelease = HEADER_ASSET_VERSION;
   assert.match(navigationRelease, /^\d{8}[a-z]$/);
   const narrationRelease = '20261021a';
-  const roadmapRelease = '20261026a';
+  const roadmapRelease = '20261215a';
   const pages = [
     'about.html',
     'assessment.html',
@@ -673,15 +712,27 @@ test('build-time SEO manifests cover every readable lesson and expose canonical 
       expectedLearningPathIds.set(lesson.path, ids);
     }
   }
+  // Cross-track supplements may originate in either a deep dive or a
+  // remediation reference. Same-track certification lessons use track only.
   const expectedFromTrackIds = new Map();
   for (const track of certifications.tracks) {
-    for (const lesson of track.lessons) {
-      if (lesson.path.startsWith('certifications/')) continue;
-      const ids = expectedFromTrackIds.get(lesson.path) || [];
+    const pathOf = ref => typeof ref === 'string' ? ref : ref?.path;
+    const enrolled = track.lessons.map(pathOf);
+    const references = (track.assessments || []).flatMap(meta =>
+      (certifications.assessmentsById[meta.id]?.questions || []).flatMap(question => question.references || [])
+    );
+    const supplemental = [...(track.deepDives || []), ...references].map(pathOf);
+    for (const lessonPath of new Set([...enrolled, ...supplemental])) {
+      if (!Object.hasOwn(lessonManifest.lessons, lessonPath)) continue;
+      if (lessonPath.startsWith('certifications/') && enrolled.includes(lessonPath)) continue;
+      const ids = expectedFromTrackIds.get(lessonPath) || [];
       ids.push(track.id);
-      expectedFromTrackIds.set(lesson.path, ids);
+      expectedFromTrackIds.set(lessonPath, ids);
     }
   }
+  const supplement = lessonManifest.lessons['certifications/google/lessons/31-use-case-and-workflow-prioritization'];
+  assert.ok(supplement.fromTrackIds.includes('aws-aib-c01'));
+  assert.ok(!supplement.fromTrackIds.includes('google-gai-l'));
 
   for (const [lessonPath, entry] of Object.entries(lessonManifest.lessons)) {
     assert.equal(entry.path, lessonPath);
@@ -1973,7 +2024,7 @@ test('lesson reader keeps learning-path context and renders a copyable full-dept
   assert.match(lessonHtml, /@media \(max-width: 480px\) \{[\s\S]*?\.code-card-actions,[\s\S]*?\.output-actions \{[\s\S]*?grid-template-columns: 1fr;/);
   assert.match(lessonHtml, /仓库根目录（包含 README\.md 和 phases\/ 的目录）运行/);
   assert.doesNotMatch(lessonHtml, /shell is anywhere inside the repository/);
-  assert.match(lessonHtml, /learningPath = !certificationMode && !certificationSupplementalMode\s*\? findLearningPath\(requestedLearningPathId\)\s*:\s*null/);
+  assert.match(lessonHtml, /learningPath = !certificationMode && !certificationSupplementalMode && !certificationFoundation\s*\? findLearningPath\(requestedLearningPathId\)\s*:\s*null/);
   assert.doesNotMatch(lessonHtml, /inferLearningPath\(lessonPath\)/);
   assert.doesNotMatch(lessonHtml, /preferredIds = \['agent-skills', 'model-context-protocol'\]/);
   assert.match(lessonHtml, /代码围栏不自动等于可运行程序/);
@@ -2269,6 +2320,15 @@ test('figure manifest deterministically routes only providers needed by lesson f
   assert.ok(usedIds.length > 500);
   assert.ok(Object.keys(first.providersByFigure).length < usedIds.length, 'runtime-local figures should not load a provider');
   assert.deepEqual(first.providersByFigure['tokenizer-bpe'], ['figures.js']);
+  const cloudLessons = Object.values(parseCertifications().lessonsByPath)
+    .filter(lesson => /^certifications\/(google|aws)\//.test(lesson.path));
+  for (const lesson of cloudLessons) {
+    const ids = Array.from(lesson.markdown.matchAll(/```figure\s*\n\s*([a-z0-9-]+)/g), match => match[1]);
+    assert.ok(ids.length > 0, lesson.path);
+    const provider = lesson.path.startsWith('certifications/google/') ? 'figures-google-certifications.js'
+      : /\/(4[0-9]|5[0-4])-/.test(lesson.path) ? 'figures-aws-ai-practitioner.js' : 'figures-aws.js';
+    for (const id of ids) assert.deepEqual(first.providersByFigure[id], [provider], id);
+  }
   for (const providers of Object.values(first.providersByFigure)) {
     const indexes = providers.map(provider => first.providerOrder.indexOf(provider));
     assert.deepEqual(indexes, [...indexes].sort((a, b) => a - b));
@@ -2489,6 +2549,66 @@ test('new figure provider modules are appended deterministically without disturb
     'figures-agent-skills.js',
     'figures-zeta.js',
   ]);
+});
+
+test('completion listeners see only saved work and can retry after a failed write', () => {
+  const { api, storage } = loadProgressRuntime();
+  const lesson = 'phases/00-setup-and-tooling/01-dev-environment';
+  const snapshots = [];
+  api.onChange(state => snapshots.push([...api.completedLessonPaths(state)]));
+  const fail = () => { throw new Error('Storage unavailable'); };
+  storage.set = fail;
+  api.markLessonComplete(lesson);
+  delete storage.set;
+  api.markLessonComplete(lesson);
+  storage.set = fail;
+  api.unmarkLessonComplete(lesson);
+  storage.delete = fail;
+  api.reset();
+  delete storage.set;
+  api.unmarkLessonComplete(lesson);
+  assert.deepEqual(snapshots, [[], [lesson], [lesson], [lesson], []]);
+});
+
+test('a completion already saved in another tab refreshes listeners without writing over it', () => {
+  const key = 'aifs:progress:v2';
+  const { api, storage } = loadProgressRuntime();
+  const lesson = 'phases/00-setup-and-tooling/01-dev-environment';
+  const updates = [];
+  api.onChange(state => updates.push([...api.completedLessonPaths(state)]));
+  const otherTab = JSON.stringify({ schemaVersion: 2, lessons: { [lesson]: { completedAt: 100 } } });
+  storage.set(key, otherTab);
+  assert.equal(api.markLessonComplete(lesson), true);
+  assert.equal(storage.get(key), otherTab);
+  storage.delete(key);
+  assert.equal(api.unmarkLessonComplete(lesson), true);
+  assert.equal(storage.has(key), false);
+  assert.deepEqual(updates, [[lesson], []]);
+});
+
+test('a temporary read error keeps the last good progress without overwriting newer work', () => {
+  const { api, storage } = loadProgressRuntime();
+  const key = 'aifs:progress:v2';
+  const first = 'phases/00-setup-and-tooling/01-dev-environment';
+  const next = 'phases/00-setup-and-tooling/02-terminal';
+  api.recordVisit(first);
+  assert.equal(api.markLessonComplete(first), true);
+  const otherTab = JSON.parse(storage.get(key));
+  otherTab.lessons[first].quizPassedAt = 123;
+  storage.set(key, JSON.stringify(otherTab));
+  const updates = [];
+  api.onChange(state => updates.push([...api.completedLessonPaths(state)]));
+  storage.get = () => { throw new Error('Read blocked'); };
+  assert.equal(api.markLessonComplete(next), false);
+  assert.equal(api.unmarkLessonComplete(first), false);
+  assert.deepEqual(updates, [[first], [first]]);
+  assert.equal(api.lastVisited('phases/'), first);
+  delete storage.get;
+  assert.equal(api.markLessonComplete(next), true);
+  assert.equal(api.getLessonProgress(first).quizPassedAt, 123);
+  assert.deepEqual([...api.completedLessonPaths()], [first, next]);
+  storage.delete(key);
+  assert.deepEqual([...api.completedLessonPaths()], []);
 });
 
 test('progress v2 migrates quiz completion and keeps workflow checkpoints distinct', () => {
@@ -2875,4 +2995,45 @@ test('prerendered lessons carry their code and outputs listings so file panels s
   const fetcher = html.match(/function repositoryDirectoryFetch\(apiPath, cb\) \{[\s\S]*?\n      \}\n/)[0];
   assert.ok(fetcher.indexOf('prerendered.files') < fetcher.indexOf('githubDirectoryFetch'), 'build-time listing must win over the GitHub API');
   assert.match(html, /if \(file\.type === 'dir'\) \{[\s\S]*?打开目录[\s\S]*?return;/);
+});
+
+test('curriculum filters cover each published phase exactly once and start unfiltered', () => {
+  const homepage = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  const root = path.resolve(__dirname, '..');
+  const roadmap = parseRoadmap(fs.readFileSync(path.join(root, 'ROADMAP.md'), 'utf8'));
+  const phases = parseReadme(fs.readFileSync(path.join(root, 'README.md'), 'utf8'), roadmap);
+  const filters = [...homepage.matchAll(/<button [^>]*data-phases="([^"]+)" aria-pressed="([^"]+)"/g)];
+  assert.deepEqual(filters[0].slice(1), ['all', 'true']);
+  assert.ok(filters.slice(1).every(([, , pressed]) => pressed === 'false'));
+  assert.deepEqual(filters.slice(1).flatMap(([, ids]) => ids.split(' ').map(Number)), phases.map(p => p.id));
+  const app = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  assert.match(app, /completedLessonPaths/);
+  assert.match(app, /completed\.has\(lp\)/);
+});
+
+test('each learning rate follows the displayed loss surface and stays on the plot', () => {
+  const homepage = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  const { loss, minimum, descent, project, steps } = require('./descent');
+  const rates = [...homepage.matchAll(/<option value="([\d.]+)" data-hint/g)].map(match => Number(match[1]));
+  assert.deepEqual(rates, [0.08, 0.3, 1.5]);
+  assert.equal(loss(minimum.x, minimum.y), 0);
+  for (const rate of rates) {
+    const path = descent(rate);
+    assert.equal(path.length, steps + 1);
+    for (const [i, point] of path.entries()) {
+      const { x, y } = point;
+      assert.equal(point.loss, loss(x, y));
+      assert.ok(Math.abs(x) <= 2.4 && Math.abs(y) <= 1.95);
+      const [u, v] = project(point);
+      assert.ok(u > 0 && u < 620 && v > 0 && v < 355);
+      if (i === steps) continue;
+      const delta = 1e-6;
+      assert.ok(Math.abs(path[i + 1].x - x + rate * (loss(x + delta, y) - point.loss) / delta) < 1e-5);
+      assert.ok(Math.abs(path[i + 1].y - y + rate * (loss(x, y + delta) - point.loss) / delta) < 1e-5);
+    }
+  }
+  const [slow, normal, fast] = rates.map(descent);
+  assert.ok(normal.every((p, i) => !i || p.loss < normal[i - 1].loss));
+  assert.ok(normal[steps].loss < 0.02 && slow[steps].loss > 1);
+  assert.ok(fast[4].loss > fast[3].loss, 'the example calls out overshooting at step 4');
 });

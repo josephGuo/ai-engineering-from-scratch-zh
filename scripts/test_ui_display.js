@@ -112,6 +112,29 @@ async function main() {
       }
     }
     fixture = 'real';
+    // 浏览器真实入口：预渲染补充课只取目录；路线页不取题库，单课和测验各取一片。
+    await command('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
+    for (const [route, selector, chunks] of [
+      ['/lessons/11-llm-engineering/14-model-context-protocol/?fromTrack=google-paa', '.sidebar-phase-nav a[href*="id=google-paa"]', 0],
+      ['/certification?id=google-paa', '#trackLessons a.cert-lesson-open', 0],
+      ['/lesson?path=certifications%2Fgoogle%2Flessons%2F31-cloud-run-deployment&track=google-paa', '.lesson-jump option', 1],
+      ['/assessment.html?id=aws-mla-c02-diagnostic', '#assessmentForm fieldset.cert-question', 1],
+    ]) {
+      const url = 'http://127.0.0.1:' + server.address().port + route;
+      await command('Page.navigate', { url });
+      let result;
+      for (let attempt = 0; attempt < 120; attempt++) {
+        result = await evaluate(`location.href === ${JSON.stringify(url)} && document.querySelector(${JSON.stringify(selector)}) &&
+          performance.getEntriesByType('resource').map(r => new URL(r.name).pathname)
+            .filter(path => /certification-(content|catalog|data)/.test(path))`);
+        if (result) break;
+        await delay(50);
+      }
+      assert.ok(result, '认证页面未加载：' + route);
+      assert.equal(result.filter(p => p === '/certification-catalog.js').length, 1, route);
+      assert.equal(result.filter(p => p.startsWith('/certification-content/')).length, chunks, route);
+      assert.equal(result.length, 1 + chunks, route);
+    }
     // Real shared header and generated glossary index, with external fonts blocked.
     for (const width of [1920, 1600, 1561, 1560, 1481, 1480, 1401, 1400, 820, 390, 320]) {
       await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -148,7 +171,11 @@ async function main() {
       assert.equal(row.listStyle, 'none');
       console.log('header/glossary layout:', JSON.stringify({width,columns:row.columns,headingGap:row.headingGap,overlap:false}));
     }
-    const menu = ['学习方法', 'Agent 技能', '课程表', '学习路径', '课程目录', '路线图', '实战项目', '编程练习', '面试题库', '技术手册', '速查表', 'Agent 内部机制', '我的高亮', '术语表', '工具全景', '免费额度', '认证', '关于'];
+    const menu = [
+      '学习方法', '课程表', '学习路径', '课程目录', '路线图', '实战项目', '编程练习', '面试题库', '认证',
+      'Agent 技能', '技术手册', '速查表', 'Agent 内部机制', '术语表', '工具全景', '免费额度',
+      '我的高亮', '关于',
+    ];
     const priorities = ['课程表', '学习路径', '实战项目', '编程练习', '面试题库'];
     const contexts = [
       ['index.html#contents', null, false], ['prereqs.html', '路线图', true],
@@ -186,7 +213,8 @@ async function main() {
         assert.ok(ready, page + ' header did not initialize');
         await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         const state = await evaluate(`({
-          links:[...document.querySelectorAll('.header-nav>a:not(.header-github)')].map(a=>a.textContent.trim()),
+          groups:[...document.querySelectorAll('.header-nav > div[role="group"]:not(.header-mobile-tools)')].map(el=>el.getAttribute('aria-label')),
+          links:[...document.querySelectorAll('.header-nav a:not(.header-github)')].map(a=>a.textContent.trim()),
           priority:[...document.querySelectorAll('.header-priority-nav>a')].map(a=>a.textContent.trim()),
           active:document.querySelector('.header-nav a[aria-current="page"],.header-priority-nav a[aria-current="page"]')?.textContent.trim()||null,
           home:document.querySelector('.logo')?.getAttribute('aria-current'),
@@ -201,6 +229,7 @@ async function main() {
           tabbarVisible:!!document.querySelector('.site-tabbar') && getComputedStyle(document.querySelector('.site-tabbar')).display!=='none',
           isLesson:!!document.querySelector('.lesson-layout')
         })`);
+        assert.deepEqual(state.groups, ['学习', '查阅', '我的学习', '更多'], page);
         assert.deepEqual(state.links, menu.filter(label => !expectedPriorities.includes(label)), page);
         assert.deepEqual(state.priority, expectedPriorities, page);
         assert.equal(state.active, active, page);

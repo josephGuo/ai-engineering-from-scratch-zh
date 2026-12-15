@@ -1,0 +1,78 @@
+{
+  "lesson": "153-agentcore-and-human-approval",
+  "title": "AgentCore 工具边界与人工审批",
+  "questions": [
+    {
+      "stage": "pre",
+      "question": "哪条记录可以授权调整这笔理赔？",
+      "options": [
+        "可读取其他理赔的有效会话",
+        "模型内容评估全部通过的结果",
+        "对一般付款政策的引用",
+        "针对本次具体请求且仍有效的批准"
+      ],
+      "correct": 3,
+      "explanation": "要符合给定边界，批准必须针对本次请求且仍然有效。即使已经签名，过期的决定也不能授权所请求的状态变更。"
+    },
+    {
+      "stage": "check",
+      "question": "agent 要发现已获准的业务工具，又不想由每个 agent 单独维护一份不同的静态注册表。哪项 AWS 功能合适？",
+      "options": [
+        "Amazon Bedrock AgentCore Gateway",
+        "Amazon Bedrock 模型调用",
+        "Amazon SageMaker AI 模型注册表",
+        "Amazon API Gateway WebSocket API"
+      ],
+      "correct": 0,
+      "explanation": "AgentCore Gateway 能向 agent 提供工具接口，模型调用、浏览器连接和模型注册都不提供这种获批工具接口。"
+    },
+    {
+      "stage": "check",
+      "question": "人工审批了 agent 提出的 12 美元退款，但 agent 在调用工具前把金额改为 15 美元。现在怎么办？",
+      "options": [
+        "理赔单相同，因此允许执行",
+        "拒绝执行，要求重新审批变更",
+        "新金额在预算内就允许执行",
+        "仅在文本含私密数据时才拦截"
+      ],
+      "correct": 1,
+      "explanation": "审批覆盖的是原提案，不是该理赔单上的任何请求。费用上限和内容检查都无法取代执行时的审批校验。"
+    },
+    {
+      "stage": "check",
+      "question": "银行想拦截助手生成的违规文本。哪项控制针对模型内容，而非业务交易？",
+      "options": [
+        "附加一个权限宽泛的工具执行角色",
+        "在发布环节使用 CloudFormation 钩子",
+        "应用 Bedrock Guardrails 策略",
+        "等待 Step Functions 任务令牌"
+      ],
+      "correct": 2,
+      "explanation": "Guardrails 能筛查模型输入或输出。工具角色、审批流程和基础设施钩子分别作用于其他授权或部署决策。"
+    },
+    {
+      "stage": "post",
+      "question": "哪条观测记录满足 Meadow Mutual 的实验要求（剩余有效分钟数 / 批准金额（美分）/ 提议金额（美分）/ 已执行次数）？",
+      "options": [
+        "-1 / 1200 / 1200 / 0",
+        "0 / 1200 / 1200 / 0",
+        "15 / 1200 / 1300 / 0",
+        "5 / 1200 / 1200 / 0"
+      ],
+      "correct": 3,
+      "explanation": "剩余 5 分钟、两处金额都是 1,200 美分，且没有执行记录，可以处理本次退款。此处假定租户、理赔单和币种不变，生产中必须将三者都绑定到审批并做原子校验。"
+    },
+    {
+      "stage": "post",
+      "question": "Meadow Mutual 的退款提案签过名，金额也没变，但执行时审批刚好到期。另一份审批还剩 15 分钟。执行器应该怎么做？",
+      "options": [
+        "拦下退款，记录过期并要求重批",
+        "将签名未变的过期申请视为特批",
+        "从复核清单中移除过期的申请",
+        "按另一份审批的有效期执行退款"
+      ],
+      "correct": 0,
+      "explanation": "执行时剩余有效期必须大于零。审批绑定到具体申请，不能借用其他申请的时间，也不能靠签名延长有效期。"
+    }
+  ]
+}
